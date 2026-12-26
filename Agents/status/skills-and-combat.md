@@ -268,6 +268,9 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 ## Partly working
 
+- Server checks cover moving out of an attack, then attacking again, and receiving stun and knockback together.
+  The next swing waits for a frame boundary after a Move. Repeated attacks without a Move keep their timing.
+  Rubberbanding near moving monsters still needs a client check.
 - Flow targets dense projectile and shatter bursts. Post-kill frames can still exceed the 33 ms Lockstep budget.
 - Server checks show one Enfeeble penalty on player hits and damage over time. Client confirmation is pending.
 - Not checked on the client with a moving target: Skeleton Mage bolts aim where the target stands at release,
