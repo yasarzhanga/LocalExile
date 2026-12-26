@@ -31,7 +31,7 @@ public static partial class Game
         public SupportedGem? Supported;
 
         public SkillListEntry(GemSkillInfo gem, GrantedSkill record, SkillStatTracker deps, SkillStatOp[] log,
-            HashSet<uint> localKeys, SkillStatOverlay? overlay, SupportedGem? supported) : this(SkillListEntryKind.Gem, record)
+            HashSet<uint>? localKeys, SkillStatOverlay? overlay, SupportedGem? supported) : this(SkillListEntryKind.Gem, record)
         {
             Gem = gem;
             Deps = deps;

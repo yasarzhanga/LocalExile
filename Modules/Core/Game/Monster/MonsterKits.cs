@@ -15,6 +15,7 @@ public static class MonsterKits
 {
     public const int MaxOrdinaryKitSkills = 16;
     const double KinDeathChargeRadiusCells = 60.0;
+    [ThreadStatic] static List<EntityId>? kinSearch;
     const string ParasiteSwarmEffect = "SummonParasitesOnDeath";
     const string Collector = "Metadata/Monsters/AbyssTwoLeague/Collector";
     const int CollectorDeathTrigger = 7742, CollectorLivingBlood = 5783;
@@ -1190,31 +1191,49 @@ public static class MonsterKits
         double frenzyR2 = (double)frenzyRadius * frenzyRadius;
         int deadPack = dead.PackId;
         int deadType = dead.Variety?.MonsterType ?? -1;
-        string deadFolder = dead.Variety is { } deadVariety ? FolderOf(deadVariety.Id) : "";
+        string? deadVarietyId = dead.Variety?.Id, deadFolder = null;
 
         int searchRadius = (int)Math.Max(KinDeathChargeRadiusCells, frenzyRadius) + 4;
-        foreach (var (allyId, ally) in area.MonstersNear(origin, searchRadius))
+        // A grant may synchronously run another death. Never give nested work a
+        // buffer still being read by its caller. Keep the original grid time,
+        // targetability and id order, and look up each actor just before use.
+        var nearby = kinSearch ?? new List<EntityId>();
+        kinSearch = null;
+        try
         {
-            if (allyId == deadId || !ally.Hostile || ally.Dead || ally.Life == 0) continue;
-            var at = ally.Walk.Position(now);
-            double dx = at.X - origin.X, dy = at.Y - origin.Y;
-            double distanceSquared = dx * dx + dy * dy;
-            if (frenzyRadius > 0 && distanceSquared <= frenzyR2)
-                GrantMonsterChargeLocked(area, allyId, ally, ChargeType.Frenzy, now);
+            area.CollectNearbyMonsters(origin, searchRadius, area.Time, nearby);
+            OrderCombatIds(nearby);
+            foreach (var entity in nearby)
+            {
+                uint allyId = entity.Value;
+                if (!area.Monsters.TryGetValue(allyId, out var ally) || ally.NonTargetable
+                    || allyId == deadId || !ally.Hostile || ally.Dead || ally.Life == 0) continue;
+                var at = ally.Walk.Position(now);
+                double dx = at.X - origin.X, dy = at.Y - origin.Y;
+                double distanceSquared = dx * dx + dy * dy;
+                if (frenzyRadius > 0 && distanceSquared <= frenzyR2)
+                    GrantMonsterChargeLocked(area, allyId, ally, ChargeType.Frenzy, now);
 
-            if (distanceSquared > r2 || dead.Variety is null || ally.Variety is not { } allyVariety) continue;
-            int frenzyOnKin = ally.Effects[Stat.MonsterGainFrenzyChargeOnKinDeath];
-            int powerOnKin = ally.Effects[Stat.MonsterGainPowerChargeOnKinDeath];
-            if (frenzyOnKin <= 0 && powerOnKin <= 0) continue;
+                if (distanceSquared > r2 || dead.Variety is null || ally.Variety is not { } allyVariety) continue;
+                int frenzyOnKin = ally.Effects[Stat.MonsterGainFrenzyChargeOnKinDeath];
+                int powerOnKin = ally.Effects[Stat.MonsterGainPowerChargeOnKinDeath];
+                if (frenzyOnKin <= 0 && powerOnKin <= 0) continue;
 
-            // Kin match: same pack, same MonsterType, or same variety folder (e.g. Monkeys / Grappler).
-            bool sameKin = (deadPack > 0 && ally.PackId == deadPack)
-                || (deadType >= 0 && allyVariety.MonsterType == deadType)
-                || (deadFolder.Length > 0 && FolderOf(allyVariety.Id).Equals(deadFolder, StringComparison.OrdinalIgnoreCase));
-            if (!sameKin) continue;
+                // Kin match: same pack, same MonsterType, or same variety folder (e.g. Monkeys / Grappler).
+                deadFolder ??= deadVarietyId is null ? "" : FolderOf(deadVarietyId);
+                bool sameKin = (deadPack > 0 && ally.PackId == deadPack)
+                    || (deadType >= 0 && allyVariety.MonsterType == deadType)
+                    || (deadFolder.Length > 0 && FolderOf(allyVariety.Id).Equals(deadFolder, StringComparison.OrdinalIgnoreCase));
+                if (!sameKin) continue;
 
-            if (frenzyOnKin > 0) GrantMonsterChargeLocked(area, allyId, ally, ChargeType.Frenzy, now);
-            if (powerOnKin > 0) GrantMonsterChargeLocked(area, allyId, ally, ChargeType.Power, now);
+                if (frenzyOnKin > 0) GrantMonsterChargeLocked(area, allyId, ally, ChargeType.Frenzy, now);
+                if (powerOnKin > 0) GrantMonsterChargeLocked(area, allyId, ally, ChargeType.Power, now);
+            }
+        }
+        finally
+        {
+            nearby.Clear();
+            if (nearby.Capacity <= 2048) kinSearch = nearby;
         }
     }
 

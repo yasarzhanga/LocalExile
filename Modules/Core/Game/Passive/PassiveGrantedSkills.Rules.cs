@@ -376,9 +376,8 @@ public static partial class Game
         var equipment = ItemsOf(player).EquipmentSnapshot();
         var inactive = InactiveItems.GetValueOrDefault(CharacterName(player));
         foreach (var place in GemRequirementSnapshot.PlacesIn(equipment))
-            if (inactive?.Contains(place.ItemId) != true)
-                foreach (int effect in items.GemEffects(place.Gem))
-                    if (IsMineGrantEffect(effect)) return true;
+            if (inactive?.Contains(place.ItemId) != true && items.HasGemEffect(place.Gem, IsMineGrantEffect))
+                return true;
         foreach (var grant in AllWornGrantedSkillsOf(player, equipment))
             if (inactive?.Contains(grant.Host) != true && IsMineGrantEffect(grant.Effect)) return true;
         var mods = items.Mods;

@@ -10,16 +10,42 @@ public static partial class Game
         public IReadOnlyList<(byte Row, uint ItemId, int Socket, Item Gem)> Places => PlacesIn(Equipment);
 
         public static IReadOnlyList<(byte Row, uint ItemId, int Socket, Item Gem)> PlacesIn(
-            IReadOnlyList<(byte Row, InventoryItem Item)> equipment) =>
-            [.. equipment.OrderBy(e => e.Row).SelectMany(e =>
+            IReadOnlyList<(byte Row, InventoryItem Item)> equipment)
+        {
+            // Snapshot the rows before any item rule runs. Preserve the stable order of equal
+            // rows and socket indices, including gaps left by abyss and ineligible gems.
+            int n = equipment.Count;
+            if (n == 0) return [];
+            var ordered = n <= 32 ? equipment.ToArray() : equipment.OrderBy(e => e.Row).ToArray();
+            int capacity = 0;
+            for (int i = 0; i < ordered.Length; ++i)
             {
-                var host = e.Item.Item;
-                bool requiresCorrupted = host.Sockets.Count > 0 && RequiresCorruptedSocketedGems(host);
-                return host.Sockets.Select((socket, index) => (Socket: socket, Index: index))
-                    .Where(s => s.Socket.Colour != SocketColour.Abyss && s.Socket.Gem is { } gem
-                        && (!requiresCorrupted || gem.Corrupted))
-                    .Select(s => (e.Row, e.Item.Id, s.Index, s.Socket.Gem!));
-            })];
+                var current = ordered[i];
+                capacity += current.Item.Item.Sockets.Count;
+                if (n > 32 || i == 0 || ordered[i-1].Row <= current.Row) continue;
+                int j = i;
+                do { ordered[j] = ordered[j-1]; --j; } while (j > 0 && ordered[j-1].Row > current.Row);
+                ordered[j] = current;
+            }
+
+            if (capacity == 0) return [];
+            var places = new List<(byte Row, uint ItemId, int Socket, Item Gem)>(capacity);
+            foreach (var (row, worn) in ordered)
+            {
+                var host = worn.Item;
+                var sockets = host.Sockets;
+                if (sockets.Count == 0) continue;
+                bool corruptedOnly = RequiresCorruptedSocketedGems(host);
+                for (int i = 0; i < sockets.Count; ++i)
+                {
+                    var socket = sockets[i];
+                    if (socket.Colour != SocketColour.Abyss && socket.Gem is { } gem
+                        && (!corruptedOnly || gem.Corrupted))
+                        places.Add((row, worn.Id, i, gem));
+                }
+            }
+            return places.AsReadOnly();
+        }
     }
 
     // Same supported attribute calculation as pool construction, from a single current equipment read.

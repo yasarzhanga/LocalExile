@@ -351,9 +351,22 @@ public sealed partial class ProjectileRuntime
             int cells = columns * rows;
             if (starts.Length < cells + 1) { starts = new int[cells + 1]; cursor = new int[cells + 1]; }
             Array.Clear(starts, 0, cells + 1);
+            // Near only uses found after the index is finished. The common case is a
+            // stationary body or a short step within one cell. Remember its exact cell
+            // for the fill pass without allocating another scratch array.
+            if (seen.Length < Count) { seen = new int[Math.Max(Count, seen.Length * 2)]; found = new int[seen.Length]; }
             for (int i = 0; i < Count; i++)
             {
-                var (c0, c1, r0, r1) = Cells(in Motion[i]);
+                ref readonly var m = ref Motion[i];
+                if (m.From == m.To)
+                {
+                    int at = Row(m.From.Y) * columns + Column(m.From.X);
+                    found[i] = at;
+                    starts[at + 1]++;
+                    continue;
+                }
+                var (c0, c1, r0, r1) = Cells(in m);
+                found[i] = c0 == c1 && r0 == r1 ? r0 * columns + c0 : -1;
                 for (int row = r0; row <= r1; row++)
                     for (int column = c0; column <= c1; column++) starts[row * columns + column + 1]++;
             }
@@ -365,11 +378,16 @@ public sealed partial class ProjectileRuntime
             Array.Copy(starts, cursor, cells);
             for (int i = 0; i < Count; i++)
             {
+                int at = found[i];
+                if (at >= 0)
+                {
+                    items[cursor[at]++] = i;
+                    continue;
+                }
                 var (c0, c1, r0, r1) = Cells(in Motion[i]);
                 for (int row = r0; row <= r1; row++)
                     for (int column = c0; column <= c1; column++) items[cursor[row * columns + column]++] = i;
             }
-            if (seen.Length < Count) { seen = new int[Math.Max(Count, seen.Length * 2)]; found = new int[seen.Length]; }
             Array.Clear(seen, 0, Count);
             query = 0;
             (MaxRadius, MaxSize) = (radius, size);

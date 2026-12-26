@@ -15,6 +15,8 @@ public sealed class SkillCatalog
 {
     readonly string folder;
     readonly bool hardMode;
+    sealed record EffectEntry(object Stats, long Revision, int Effect, int Level, int Quality, IReadOnlyList<(uint, int)> Rows);
+    readonly EffectEntry?[] effectCache = new EffectEntry?[2048];
 
     public SkillCatalog(string folder = "data", bool hardMode = false)
     {
@@ -175,6 +177,27 @@ public sealed class SkillCatalog
     /// the 16 negative values are unverified). No modifiers yet: the base values are the final ones.
     /// </summary>
     public IReadOnlyList<(uint, int)> EffectStats(int effectRow, int level, int quality = 0)
+    {
+        long revision = GameEvents.GemLevelStats.Revision;
+        if (GameEvents.GemLevelStats.Any || Program.Stats is not { } catalog)
+            return CalculateEffectStats(effectRow, level, quality);
+        int index = unchecked(effectRow * 101 + level * 37 + quality) & (effectCache.Length - 1);
+        var cached = Volatile.Read(ref effectCache[index]);
+        if (cached is not null && cached.Effect == effectRow && cached.Level == level && cached.Quality == quality
+            && cached.Revision == revision && ReferenceEquals(catalog, cached.Stats))
+        {
+            return cached.Rows;
+        }
+        var rows = CalculateEffectStats(effectRow, level, quality);
+        if (!GameEvents.GemLevelStats.Any && revision == GameEvents.GemLevelStats.Revision)
+        {
+            rows = Array.AsReadOnly(rows.ToArray());
+            Volatile.Write(ref effectCache[index], new(catalog, revision, effectRow, level, quality, rows));
+        }
+        return rows;
+    }
+
+    IReadOnlyList<(uint, int)> CalculateEffectStats(int effectRow, int level, int quality)
     {
         if (_tables is not { } t || effectRow < 0 || effectRow >= t.Effects.Count) return [];
         var e = t.Effects[effectRow];

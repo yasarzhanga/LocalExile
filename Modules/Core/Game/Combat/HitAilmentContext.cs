@@ -200,7 +200,7 @@ public static partial class Game
     ];
 
     static bool AnyStatNonZero(IReadOnlyDictionary<uint, int> a, IReadOnlyDictionary<uint, int>? b,
-        IReadOnlyDictionary<uint, int>? c, uint[] stats)
+        IReadOnlyDictionary<uint, int>? c, ReadOnlySpan<uint> stats)
     {
         for (int i = 0; i < stats.Length; i++)
         {
@@ -211,10 +211,26 @@ public static partial class Game
         return false;
     }
 
+    // Removing a shattered enemy changes the area's monster version. When all other
+    // inputs still match, compare the live rule and equipment gates before discarding
+    // the stat-derived calculator. Never reuse between players or during a skill build.
+    static bool SameAilmentGates(Player player, IReadOnlyDictionary<uint, int> playerStats, HitAilmentContext? current) =>
+        current?.Calculator is { } calc && ReferenceEquals(calc.Owner, player)
+        && !Quantities.HasOverrides && BuildScopeOf(player) is not { Building: true }
+        && current.MonsterWhenHitRulesPossible == MonsterWhenHitRulesPossible(player)
+        && current.OnslaughtOnHitPossible == ((KillOnslaughts.TryGetValue(player, out var state) && state.HitMs != 0)
+            || playerStats.GetValueOrDefault(Stat.OnslaughtOnCritDurationMs) != 0)
+        && current.HitRulesListening == (EffectRules.Enabled && EffectRules.Listens(player, EffectRules.What.Hit))
+        && current.InflictRulesListening == (EffectRules.Enabled && EffectRules.Listens(player, EffectRules.What.Inflict))
+        && current.UnboundFuryPossible == HasAilmentBearerGrant(player)
+        && current.ItemMarksPossible == ItemMarksOnHitPossible(player)
+        && current.PolaricFrostSeconds == PolaricFrostSecondsOnFreeze(player, playerStats)
+        && ReferenceEquals(current.SocketedHitHexes, SocketedHitHexes(player));
+
     static HitAilmentContext BuildHitAilmentContext(Player player, IReadOnlyDictionary<uint, int> playerStats,
         IReadOnlyDictionary<uint, int>? skillStats, IReadOnlyDictionary<uint, int>? ailmentSkillStats,
         BlindHitInput blind, int weaponWitherChance, bool spell, int sourceSkill, double ailmentArea,
-        bool weaponAllDamageChills, int extraShockChance, string? effectId = null, bool secondaryHit = false)
+        bool weaponAllDamageChills, int extraShockChance, string? effectId = null, bool secondaryHit = false, bool lazyPanel = false)
     {
         bool hitRulesListens = EffectRules.Enabled && EffectRules.Listens(player, EffectRules.What.Hit);
         bool inflictRulesListens = EffectRules.Enabled && EffectRules.Listens(player, EffectRules.What.Inflict);
@@ -247,7 +263,7 @@ public static partial class Game
 
         bool hitDebuffsPossible = AnyStatNonZero(playerStats, skillStats, ailmentSkillStats, HitDebuffHitStats);
         var calculator = new AilmentHitCalculator(playerStats, ailmentSkillStats, null,
-            PanelStats.CombinedWithSkill(playerStats, ailmentSkillStats ?? NoSkillStats));
+            lazyPanel ? null : PanelStats.CombinedWithSkill(playerStats, ailmentSkillStats ?? NoSkillStats));
         calculator.Owner = player;
         calculator.Spell = spell;
         calculator.SecondaryHit = secondaryHit;

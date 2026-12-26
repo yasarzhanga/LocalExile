@@ -37,6 +37,23 @@ public sealed class GemSkillIds
         lock (_lock)
         {
             var ids = new ushort?[gems.Count];
+            // An unchanged set in the same order has no departures, no transfers from
+            // the cursor, and no id to allocate. Return a new result array, keeping
+            // the existing dictionaries private. Also compare order, since a later
+            // removal can break ties between identical skills by their previous order.
+            if (_byPlace.Count == gems.Count)
+            {
+                int matched = 0;
+                foreach (var (key, prior) in _byPlace)
+                {
+                    var gem = gems[matched];
+                    if (key.Source != gem.Source || key.Host != gem.Host || key.Socket != gem.Socket
+                        || key.Effect != gem.Effect || prior.Effect != gem.Effect) break;
+                    ids[matched++] = prior.Id;
+                }
+                if (matched == ids.Length) return ids;
+                Array.Clear(ids, 0, matched);
+            }
             var used = new HashSet<ushort>();
             // A gem in the same socket with the same skill keeps its id.
             for (int i = 0; i < gems.Count; i++)

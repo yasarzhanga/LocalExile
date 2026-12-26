@@ -7521,7 +7521,9 @@ public static partial class Game
         List<uint>? retired = null;
         void Check(uint mid, SpawnedMonster m)
         {
-            double hitAt = MonsterAttackHitAt(player, m);
+            // A recent attack is only relevant to a slow or its presentation timer.
+            bool haveHit = slows || m.SwingSecondsSent is not null;
+            double hitAt = haveHit ? MonsterAttackHitAt(player, m) : double.NegativeInfinity;
             if (m.SwingSecondsSent is not null && hitAt + RecentlySeconds > now)
                 PresentIn(player, hitAt + RecentlySeconds - now + 1e-6);
             if (m.Dead || m.Attack is not { } a)
@@ -7529,11 +7531,14 @@ public static partial class Game
                 if (m.SwingSecondsSent is not null) { m.SwingSecondsSent = null; (retired ??= []).Add(mid); }
                 return;
             }
-            bool sameSpeed = a.Spell ? m.Effects.CastSpeedPct == m.Mods.Effects.CastSpeedPct
-                : m.Effects[Stat.AttackSpeedPlusPct] == m.Mods.Effects[Stat.AttackSpeedPlusPct];
+            var currentEffects = m.Effects;
+            var originalEffects = m.Mods.Effects;
+            bool unchanged = ReferenceEquals(currentEffects, originalEffects);
+            bool sameSpeed = unchanged || (a.Spell ? currentEffects.CastSpeedPct == originalEffects.CastSpeedPct
+                : currentEffects[Stat.AttackSpeedPlusPct] == originalEffects[Stat.AttackSpeedPlusPct]);
             if (m.SwingSecondsSent is null && sameSpeed
                 && (a.Spell ? m.Ailments.ShockSpeedModifiers(now).Cast == 0 : !slows || now - hitAt > RecentlySeconds)
-                && m.Effects[Stat.AttackAndCastSpeedPlusPct] == m.Mods.Effects[Stat.AttackAndCastSpeedPlusPct]
+                && (unchanged || currentEffects[Stat.AttackAndCastSpeedPlusPct] == originalEffects[Stat.AttackAndCastSpeedPlusPct])
                 && MonsterChargesOf(m).Frenzy == 0
                 && (!MonsterOnLowLife(m) || m.Effects[a.Spell ? Stat.CastSpeedPlusPctWhenOnLowLife : Stat.AttackSpeedPlusPctWhenOnLowLife] == 0)) return;
             double seconds = MonsterSwingSeconds(player, m, now);
@@ -7542,6 +7547,7 @@ public static partial class Game
             if (m.SwingSecondsSent is not null)
             {
                 tracked.Add(mid);
+                if (!haveHit) hitAt = MonsterAttackHitAt(player, m);
                 if (hitAt + RecentlySeconds > now)
                     PresentIn(player, hitAt + RecentlySeconds - now + 1e-6);
             }

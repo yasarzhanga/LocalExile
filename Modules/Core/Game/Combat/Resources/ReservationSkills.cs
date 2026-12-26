@@ -491,12 +491,16 @@ public static partial class Game
                 && ailmentFxRev == fxRev
                 && ailmentFxConfigureVer == fxConfigureVer
                 && ailmentCombatRev == combatRev
-                && ailmentMonstersVer == monstersVer
-                && ailmentCorruptingFever == corruptingFever)
+                && ailmentCorruptingFever == corruptingFever
+                && (ailmentMonstersVer == monstersVer || SameAilmentGates(player, playerStats, ailmentCtx)))
+            {
+                ailmentMonstersVer = monstersVer;
+                if (burst is not null) burst.AilmentMonstersVersion = monstersVer;
                 return;
+            }
             ailmentCtx = BuildHitAilmentContext(player, playerStats, skill.Stats, ailmentSkillStats,
                 blindInput, 0, spell, 0, ailmentArea,
-                false, 0, aura.EffectId, secondaryHit: !spell);
+                false, 0, aura.EffectId, secondaryHit: !spell, lazyPanel: true);
             (ailmentGalvanicChance, ailmentGalvanicDuration, ailmentFxRev, ailmentFxConfigureVer,
                 ailmentCombatRev, ailmentMonstersVer, ailmentCorruptingFever) =
                 (galvanic.Chance, galvanic.Duration, fxRev, fxConfigureVer, combatRev, monstersVer, corruptingFever);

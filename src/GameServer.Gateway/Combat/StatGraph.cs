@@ -157,6 +157,8 @@ public sealed class StatGraph
     ulong[]? denseReaders;                               // lazily allocated only when a rule reads a dense client stat id
     Dictionary<uint, HashSet<Rule>>? highReaders;        // fallback for server ids >= DenseStatLimit or rule index >= 64
     readonly HashSet<Rule> allReaders = [];
+    // Small graphs keep their subscription sets in each rule and skip the inverted index.
+    public bool ScanInputRules { get; init; }
     readonly Dictionary<int, HashSet<Rule>> inputReaders = [];
     readonly HashSet<uint> changed = [];
     readonly PriorityQueue<Rule, int> queue = new();
@@ -183,7 +185,11 @@ public sealed class StatGraph
     public bool HasInputReader(int input)
     {
         lock (this)
-            return inputReaders.TryGetValue(input, out var set) && set.Count > 0;
+        {
+            if (!ScanInputRules) return inputReaders.TryGetValue(input, out var set) && set.Count > 0;
+            foreach (var rule in rules) if (rule.Inputs.Contains(input)) return true;
+            return false;
+        }
     }
 
     /// <summary>The values the rule <paramref name="rule"/> saw in the last step: the layers' sums with the earlier rules'
@@ -296,7 +302,11 @@ public sealed class StatGraph
             while (markedInputs.TryDequeue(out int input))
             {
                 // Queue the rules before the count drops so a reader sees either the count or the rule pending.
-                if (inputReaders.TryGetValue(input, out var set)) foreach (var r in set) Queue(r);
+                if (ScanInputRules)
+                {
+                    foreach (var candidate in rules) if (candidate.Inputs.Contains(input)) Queue(candidate);
+                }
+                else if (inputReaders.TryGetValue(input, out var set)) foreach (var r in set) Queue(r);
                 if ((uint)input < (uint)pendingInputs.Length) Interlocked.Decrement(ref pendingInputs[input]);
                 else Interlocked.Decrement(ref pendingHighInputs);
             }
@@ -322,7 +332,7 @@ public sealed class StatGraph
                 rule.Running = true;
                 RuleRuns++;
                 ClearRuleReads(rule);
-                foreach (int input in rule.Inputs) inputReaders[input].Remove(rule);
+                if (!ScanInputRules) foreach (int input in rule.Inputs) inputReaders[input].Remove(rule);
                 rule.Inputs.Clear();
                 rule.InputMask = 0;
                 rule.HasHighInputs = false;
@@ -555,7 +565,7 @@ public sealed class StatGraph
         internal void ReadInput(int input)
         {
             var r = Live;
-            if (!r.Inputs.Add(input)) return;
+            if (!r.Inputs.Add(input) || graph.ScanInputRules) return;
             if (!graph.inputReaders.TryGetValue(input, out var set)) graph.inputReaders[input] = set = [];
             set.Add(r);
         }

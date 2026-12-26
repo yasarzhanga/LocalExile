@@ -632,6 +632,44 @@ public sealed class RecentEvents
         return active == expected.Count;
     }
 
+    // Item sums and self-curse inputs can themselves come from a memo. Replay the keys (including
+    // negative lookups) on a hit. No dependency proof from an untracked set means rebuild that memo.
+    public static IReadOnlySet<string>? CaptureWindowReads(IReadOnlySet<string>? snapshot) =>
+        snapshot is EventSnapshot captured ? Volatile.Read(ref captured.Reads) : null;
+
+    public static bool ReplayWindowReads(IReadOnlySet<string> snapshot, IReadOnlySet<string>? reads)
+    {
+        if (snapshot is not EventSnapshot) return true;
+        if (reads is null) return false;
+        if (reads.Count == 0) return true;
+        foreach (string key in reads) _ = snapshot.Contains(key);
+        return true;
+    }
+
+    // Return the original snapshot on exact equality. Unread windows may change without
+    // changing an equipment sum, but a reservation or a different condition can observe that
+    // change. Refresh the membership snapshot and retain all positive and negative reads.
+    public IReadOnlySet<string>? MatchReadWindows(IReadOnlySet<string> snapshot, Dependencies? direct, double now)
+    {
+        if (MatchesSnapshot(snapshot, now)) return snapshot;
+        if (snapshot is not EventSnapshot tracked || !ReferenceEquals(tracked.Owner, this)
+            || direct is { ReadsHistory: true } or { ReadsSkillCrit: true }) return null;
+        var keys = Volatile.Read(ref tracked.Reads);
+        lock (gate)
+        {
+            if (!keys.IsEmpty)
+                foreach (string key in keys)
+                    if (tracked.Contains(key) != HappenedLocked(key, now)) return null;
+            if (direct is not null)
+                foreach (string key in direct.Keys)
+                    if (tracked.Contains(key) != HappenedLocked(key, now)) return null;
+            var current = new EventSnapshot(this) { Reads = keys };
+            foreach (var (key, at) in last)
+                if (Recent(at, now, Window(key))) current.Add(key);
+            return ReferenceEquals(keys, Volatile.Read(ref tracked.Reads)) ? current : null;
+        }
+    }
+
     bool HappenedLocked(string key, double now) =>
         last.TryGetValue(key, out double at)
         && Recent(at, now, windows.Count == 0 ? WindowSeconds : windows.GetValueOrDefault(key, WindowSeconds));

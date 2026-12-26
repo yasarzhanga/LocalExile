@@ -250,6 +250,7 @@ public static partial class Game
     /// <summary>The player stat ids one granted skill's work read; a change to any other id leaves its local work untouched.</summary>
     internal sealed class SkillStatTracker
     {
+        public bool ReadsCritPools;
         // Stat keys are dense row ids (Stats.dat + 1): a bitset is smaller and faster than a HashSet for the ~200-700
         // reads a skill makes.
         const int Words = 366;
@@ -453,7 +454,16 @@ public static partial class Game
         readonly SkillStatTracker? tracker;
         readonly Dictionary<uint, int> written = new(128);
         readonly HashSet<uint> removed = [];
-        readonly List<SkillStatOp> log = new(128);
+        List<SkillStatOp>? log;
+        // Until the first deletion, dictionary insertion order and the last value of each
+        // key reproduce all previous writes. Preserve every operation after that point.
+        List<SkillStatOp> EnsureLog()
+        {
+            if (log is not null) return log;
+            log = new(written.Count + 8);
+            foreach (var (k, v) in written) log.Add(new(k, v, false));
+            return log;
+        }
         bool reAdded;
 
         public SkillStatMap(IReadOnlyDictionary<uint, int> player, SkillStatTracker? tracker = null)
@@ -464,7 +474,7 @@ public static partial class Game
             this.tracker = tracker;
         }
 
-        public SkillStatOp[] Log => [.. log];
+        public SkillStatOp[] Log => [.. EnsureLog()];
         public HashSet<uint> LocalKeys
         {
             get
@@ -479,7 +489,7 @@ public static partial class Game
         {
             if (removed.Count > 0 && removed.Remove(key)) reAdded = true;
             written[key] = value;
-            log.Add(new(key, value, false));
+            log?.Add(new(key, value, false));
         }
 
         bool TryRead(uint key, out int value)
@@ -503,10 +513,11 @@ public static partial class Game
 
         public bool Remove(uint key)
         {
-            if (!TryRead(key, out _)) { log.Add(new(key, 0, true)); return false; }
+            var ops = EnsureLog();
+            if (!TryRead(key, out _)) { ops.Add(new(key, 0, true)); return false; }
             written.Remove(key);
             removed.Add(key);
-            log.Add(new(key, 0, true));
+            ops.Add(new(key, 0, true));
             return true;
         }
 

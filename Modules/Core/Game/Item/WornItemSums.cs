@@ -24,7 +24,7 @@ public static partial class Game
     }
 
     sealed record WornSum(Item[] Items, ModCatalog Mods, object? Rules, object Stats, long ExtraModsRevision, HashSet<string>? Recent,
-        IReadOnlyDictionary<uint, int> Sum);
+        IReadOnlySet<string>? WindowReads, IReadOnlyDictionary<uint, int> Sum);
     // The callers pass a few different views of the worn items (all, the active ones): one remembered sum for each.
     sealed class WornSums { public readonly WornSum?[] Kept = new WornSum?[4]; public int Next; }
     static readonly Store<Player, WornSums> WornSumsOf = new();
@@ -41,13 +41,14 @@ public static partial class Game
         foreach (var kept in memo.Kept)
             if (kept is not null && ReferenceEquals(kept.Mods, mods) && ReferenceEquals(kept.Rules, rules)
                 && ReferenceEquals(kept.Stats, Stats) && kept.ExtraModsRevision == extraRev && SameItems(kept.Items, list)
-                && (recent is null ? kept.Recent is null : kept.Recent is not null && kept.Recent.SetEquals(recent)))
+                && (recent is null ? kept.Recent is null : kept.Recent is not null && kept.Recent.SetEquals(recent)
+                    && RecentEvents.ReplayWindowReads(recent, kept.WindowReads)))
                 return kept.Sum;
         var sum = recent is null ? ItemModStats.Sum(list, mods)
             : ItemModStats.Sum(list, mods, subject: new(Recent: recent, KnownRecent: TrackedItemRecentEvents), statExists: Stats.Has);
         // The entry owns its inputs: a caller's array or set may change after this call.
         memo.Kept[(uint)Interlocked.Increment(ref memo.Next) % memo.Kept.Length] =
-            new([.. list], mods, rules, Stats, extraRev, recent is null ? null : [.. recent], sum);
+            new([.. list], mods, rules, Stats, extraRev, recent is null ? null : [.. recent], RecentEvents.CaptureWindowReads(recent), sum);
         return sum;
     }
 

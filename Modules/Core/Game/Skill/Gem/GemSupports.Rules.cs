@@ -373,18 +373,36 @@ public static partial class Game
         string name = string.IsNullOrEmpty(character) ? "Exile" : character;
         var catalog = league.HardMode ? HardModeItems : Items;
         var skills = league.HardMode ? HardModeSkills : Skills;
-        var gems = places
-            .Where(p => catalog.ByHash(p.Gem.TypeHash) is not { } type
-                ? !league.HardMode
-                : league.Rules.AllowsGemBase(type.Id)
-                    && (catalog.Gem(type) is not { } gemType || IsPlayableGemVariant(type, gemType, p.Gem.GemVariant)))
-            .SelectMany(p => catalog.GemEffects(p.Gem)
-                .Where(effect => league.Rules.AllowsGemEffect(skills.EffectId(effect)))
-                .Select(effect => (Place: p, Effect: effect))).ToList();
+        // Walk the actual socket order, preserving both halves of Vaal gems and
+        // retaining the normal, worn, passive precedence for skill id assignment.
+        var gems = new List<((byte Row, uint ItemId, int Socket, Item Gem) Place, int Effect)>(places.Count);
+        for (int i = 0; i < places.Count; i++)
+        {
+            var p = places[i];
+            if (catalog.ByHash(p.Gem.TypeHash) is not { } type)
+            {
+                if (league.HardMode) continue;
+            }
+            else if (!league.Rules.AllowsGemBase(type.Id) || (catalog.Gem(type) is { } gemType
+                && !IsPlayableGemVariant(type, gemType, p.Gem.GemVariant))) continue;
+            var (primary, secondary) = catalog.ActiveEffectsForGem(p.Gem);
+            if (primary is int first && league.Rules.AllowsGemEffect(skills.EffectId(first)))
+                gems.Add((p, first));
+            if (secondary is int second && league.Rules.AllowsGemEffect(skills.EffectId(second)))
+                gems.Add((p, second));
+        }
         var identities = new List<GemSkillIds.Gem>(gems.Count + worn.Count + granted.Count);
-        identities.AddRange(gems.Select(g => new GemSkillIds.Gem(g.Place.ItemId, g.Place.Socket, g.Effect)));
-        identities.AddRange(worn.Select(g => new GemSkillIds.Gem(g.Host, g.Socket, g.Effect, GemSkillIds.SourceKind.WornGrant)));
-        identities.AddRange(granted.Select(g => new GemSkillIds.Gem(g.Host, 0, g.Effect, GemSkillIds.SourceKind.PassiveGrant)));
+        foreach (var g in gems) identities.Add(new(g.Place.ItemId, g.Place.Socket, g.Effect));
+        for (int i = 0; i < worn.Count; i++)
+        {
+            var g = worn[i];
+            identities.Add(new(g.Host, g.Socket, g.Effect, GemSkillIds.SourceKind.WornGrant));
+        }
+        for (int i = 0; i < granted.Count; i++)
+        {
+            var g = granted[i];
+            identities.Add(new(g.Host, 0, g.Effect, GemSkillIds.SourceKind.PassiveGrant));
+        }
         var ids = GemSkillIdsOf.GetOrAdd(name, _ => new GemSkillIds()).Assign(identities, GemSkillIdPool);
         var result = new List<PlayerSkillSource>(identities.Count);
         for (int i = 0; i < identities.Count; i++)
@@ -555,6 +573,7 @@ public static partial class Game
         List<GemSupports.Candidate> candidates, IReadOnlyList<(byte Row, InventoryItem Item)> equipment,
         IReadOnlySet<uint>? inactive, bool sourceIsGem, IReadOnlyList<int>? extraSkillTypes = null)
     {
+        if (candidates.Count == 0) return [];
         // An empty or inactive main hand attacks with the Unarmed class.
         int? weaponClass = UnarmedClassRow;
         bool allOneHandMelee = false;
@@ -1861,7 +1880,7 @@ public static partial class Game
     internal static SupportedHitInputs? SupportedHitInputsFor(Player player, ushort skillId, bool? area,
         SkillCatalog.Unarmed? weapon, IReadOnlyDictionary<ChargeType, int>? charges, SupportedGem? capturedGem,
         bool projectile, int addedChaos, bool totem, uint? projectileTotemLife,
-        GameServer.Core.World.DamagePacket? baseExtra = null, bool meleeSplash = false, int nonProjectileStatSet = -1)
+        GameServer.Core.World.DamagePacket? baseExtra = null, bool meleeSplash = false, int nonProjectileStatSet = -1, bool panelOnly = false)
     {
         var gem = capturedGem ?? SupportedSkill(player, skillId);
         bool wildStrike = IsWildStrike(gem.Effect);
@@ -2054,7 +2073,7 @@ public static partial class Game
             if (projectile) { types.Remove(19); types.Add(2); }
             else { types.Remove(2); if (area is not true) types.Remove(7); }
         }
-        var plan = ManaStaffHitPlan(player, SkillHitPlan.ForSkill(skills, gem.Effect, gem.Level, gem.Quality), gem.Stats);
+        var plan = ManaStaffHitPlan(player, SkillBuildPlan(player, skills, gem.Effect, gem.Level, gem.Quality), gem.Stats);
         if (gem.CapturedSpellBase is { } capturedBase && plan.Kind == SkillHitKind.Spell)
             plan = plan with { SpellBase = capturedBase };
         if (totem && projectileTotemLife is uint totemLife && plan.Kind == SkillHitKind.Spell
@@ -2313,7 +2332,7 @@ public static partial class Game
             Projectile: attack ? types.Contains(2) : Get(Stat.BaseIsProjectile) != 0, modifiers, types, plan, caster,
             WieldingWand: attackWeapon?.WieldingWand == true, WieldingBow: attackWeapon?.Bow == true, Secondary: secondary, ActiveSkill: SkillPoisonStats.ActiveSkillId(gem.Effect))
         {
-            FrozenStats = stats.ToDictionaryUntracked(),
+            FrozenStats = panelOnly ? NoSkillStats : stats.ToDictionaryUntracked(),
             TrackedCaster = tracker is null ? null : casterReads,
             ApplyTriggeredSpellPoison = applyTriggeredSpellPoison,
             AddedDamageEffectiveness = addedDamageEffectiveness,
@@ -2508,11 +2527,12 @@ public static partial class Game
         Action<Func<long, int>>? captureAttackChance = null)
     {
         var skills = SkillsFor(player);
-        var hitPlan = SkillHitPlan.ForSkill(skills, gem.Effect, gem.Level, gem.Quality);
+        var hitPlan = SkillBuildPlan(player, skills, gem.Effect, gem.Level, gem.Quality);
         bool secondary = IsSecondaryCriticalSkill(skills, gem.Effect, hitPlan);
         // Scavenging rolls a secondary hit from corpse life instead of a fixed damage range.
         if (!hitPlan.CanHit && gem.Stats.GetValueOrDefault(Stat.InfernalBoltBaseFireDamagePctMaximumLife) <= 0
             && !secondary) return 0;
+        if (SkillDynamic.Tracker is { } tracker) tracker.ReadsCritPools = true;
         var playerStats = caster ?? FinalStatView(player, BuildScopeOf(player)?.CurrentTracker);
         int Own(uint name) => release && IsCriticalProhibition(name) ? 0
             : gem.Stats.GetValueOrDefault(name);

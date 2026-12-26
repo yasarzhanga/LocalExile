@@ -268,6 +268,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 ## Partly working
 
+- Flow targets dense projectile and shatter bursts. Post-kill frames can still exceed the 33 ms Lockstep budget.
 - Server checks show one Enfeeble penalty on player hits and damage over time. Client confirmation is pending.
 - Not checked on the client with a moving target: Skeleton Mage bolts aim where the target stands at release,
   while it is within the cast range.

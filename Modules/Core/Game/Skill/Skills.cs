@@ -50,13 +50,28 @@ public static partial class Game
         ulong dynamicMarks = Interlocked.Exchange(ref player.SkillDynamicChangedMask, 0);
         // CanUpdateSkills covers equipment, passive grants and SkillHooksRevision (including GrantedSkills).
         // A provider's output can also change for just this player without its registration changing.
-        if (!state.Inputs.CanUpdateSkills(player, currentStats) || !ExtraSkillsMatch(player, state.ExtraSkills)) return false;
+        // When only critical chance changes, invalidate its direct readers as well as
+        // normal stat dependencies. All other non-stat checks still gate reuse.
+        var previous = state.Inputs.Pools;
+        var pools = player.Pools;
+        bool criticalChanged = (previous.CriticalStrikeChancePct != pools.CriticalStrikeChancePct
+            || previous.SpellCriticalStrikeChancePct != pools.SpellCriticalStrikeChancePct
+            || previous.AttackCriticalStrikeChance != pools.AttackCriticalStrikeChance
+            || previous.SpellCriticalStrikeChance != pools.SpellCriticalStrikeChance);
+        var inputs = !criticalChanged ? state.Inputs : state.Inputs with { Pools = previous with
+        {
+            CriticalStrikeChancePct = pools.CriticalStrikeChancePct,
+            SpellCriticalStrikeChancePct = pools.SpellCriticalStrikeChancePct,
+            AttackCriticalStrikeChance = pools.AttackCriticalStrikeChance,
+            SpellCriticalStrikeChance = pools.SpellCriticalStrikeChance
+        }};
+        if (!inputs.CanUpdateSkills(player, currentStats) || !ExtraSkillsMatch(player, state.ExtraSkills)) return false;
         ulong checkDynamic = SkillDynamic.CheapPollMask | state.Inputs.Dynamic.Conflicts | dynamicMarks;
         // A revision bump with no recorded key (or a mark that raced the exchange) is validated conservatively.
         if ((dynamicMarks == 0 && dynamicRevision != Volatile.Read(ref state.DynamicRevision)) || ActiveSkillsExpired(player))
             checkDynamic = ulong.MaxValue;
         ulong dynamicChanged = state.Inputs.Dynamic.ChangedMask(player, checkDynamic);
-        if (state.Inputs.StatsMatch(currentStats) && dynamicChanged == 0)
+        if (!criticalChanged && state.Inputs.StatsMatch(currentStats) && dynamicChanged == 0)
         {
             state.AdvanceDynamicRevision(dynamicRevision);
             EnsureActiveSkills(player, state);
@@ -70,7 +85,7 @@ public static partial class Game
         DiffPlayerStats(state.FinalStats, finalStats, finalChanged);
         var changed = new HashSet<uint>(finalChanged);
         DiffPlayerStats(state.CharacterStats, character, changed);
-        if (changed.Count == 0 && dynamicChanged == 0)
+        if (!criticalChanged && changed.Count == 0 && dynamicChanged == 0)
         {
             state.AdvanceDynamicRevision(dynamicRevision);
             EnsureActiveSkills(player, state);
@@ -118,7 +133,9 @@ public static partial class Game
                     }
                     case SkillListEntryKind.Gem:
                     {
-                        bool affected = entry.Deps!.Affected(changed) || entry.Deps.AffectedDynamic(dynamicChanged);
+                        bool affected = entry.Deps!.Affected(changed) || entry.Deps.AffectedDynamic(dynamicChanged)
+                            || criticalChanged && (entry.Deps.ReadsCritPools || entry.Supported is null
+                                || SkillsFor(player).IsAttack(entry.Gem.Effect));
                         if (affected)
                         {
                             panelSources ??= PanelSources(player, graph.ValuesBefore((int)PlayerStatStep.TailPanels));
@@ -204,7 +221,7 @@ public static partial class Game
             ExtraSkills = state.ExtraSkills,
             RawSources = rawSources ?? state.RawSources,
         });
-        KeepActiveSkillsUpdate(player, finalList, finalStats, finalChanged, entries, state, rawSourcesSame,
+        KeepActiveSkillsUpdate(player, finalList, finalStats, finalChanged, entries, state, rawSourcesSame && !criticalChanged,
             nextDynamic, nextDynamicRevision);
         player.PlayerSkillsAt = now;
         return true;
@@ -231,7 +248,7 @@ public static partial class Game
     static bool ChangedTouchesBase(SkillListEntry entry, HashSet<uint> changed)
     {
         foreach (uint id in changed)
-            if (!entry.LocalKeys!.Contains(id)) return true;
+            if (!(entry.LocalKeys?.Contains(id) ?? entry.Overlay!.ContainsLocal(id))) return true;
         return false;
     }
 
@@ -308,7 +325,8 @@ public static partial class Game
             tracker.Read(Stat.CurrentMomentum);
             tracker.Read(Stat.BaseCurrentMomentum);
             build.Supported.TryGetValue(info.Id, out var supported);
-            return new GemSkillResult(info, record, tracker, stats!.Log, stats.LocalKeys, overlay, supported);
+            return new GemSkillResult(info, record, tracker, overlay is null ? stats!.Log : [],
+                    overlay is null ? stats!.LocalKeys : null, overlay, supported);
         }
         finally
         {
@@ -425,6 +443,7 @@ public static partial class Game
     /// <summary>The PlayerSkills build running on this flow: what it computed once and reuses instead of recomputing.</summary>
     public sealed class SkillBuildScope(Player player, Dictionary<uint, int>? stats = null)
     {
+        internal Dictionary<(SkillCatalog, int, int, int), SkillHitPlan>? HitPlans;
         IReadOnlyDictionary<uint, int>? character = stats;
         public Player Player => player;
         public volatile bool Active = true;
@@ -541,6 +560,18 @@ public static partial class Game
             owned.Active = false;
             StatsScope.Value = outer;
         }
+    }
+
+    // Restrict reuse to the current synchronous skill build. Hooks may change the catalog result.
+    static SkillHitPlan SkillBuildPlan(Player player, SkillCatalog catalog, int effect, int level, int quality)
+    {
+        if (GameEvents.GemLevelStats.Any || BuildScopeOf(player) is not { Building: true } scope)
+            return SkillHitPlan.ForSkill(catalog, effect, level, quality);
+        var cache = scope.HitPlans ??= [];
+        var key = (catalog, effect, level, quality);
+        if (!cache.TryGetValue(key, out var plan))
+            cache[key] = plan = SkillHitPlan.ForSkill(catalog, effect, level, quality);
+        return plan;
     }
 
     public static SkillBuildScope? BuildScopeOf(Player player) =>
@@ -982,7 +1013,8 @@ public static partial class Game
                 tracker.Read(Stat.BaseCurrentMomentum);
                 SupportedGem? supported = null;
                 build!.Supported.TryGetValue(info.Id, out supported);
-                capture.Add(new GemSkillResult(info, record, tracker, stats!.Log, stats.LocalKeys, overlay, supported));
+                capture.Add(new GemSkillResult(info, record, tracker, overlay is null ? stats!.Log : [],
+                    overlay is null ? stats!.LocalKeys : null, overlay, supported));
             }
             yield return record;
         }
@@ -991,13 +1023,13 @@ public static partial class Game
     // One gem's skill record and the work it read: the player stat ids it depends on and the ordered writes over the
     // player's final stats that make its record's stat list.
     internal sealed class GemSkillResult(GemSkillInfo info, GrantedSkill record, SkillStatTracker deps, SkillStatOp[] log,
-        HashSet<uint> localKeys, SkillStatOverlay? overlay, SupportedGem? supported)
+        HashSet<uint>? localKeys, SkillStatOverlay? overlay, SupportedGem? supported)
     {
         public readonly GemSkillInfo Info = info;
         public readonly GrantedSkill Record = record;
         public readonly SkillStatTracker Deps = deps;
         public readonly SkillStatOp[] Log = log;
-        public readonly HashSet<uint> LocalKeys = localKeys;
+        public readonly HashSet<uint>? LocalKeys = localKeys;
         public readonly SkillStatOverlay? Overlay = overlay;
         public readonly SupportedGem? Supported = supported;
     }
@@ -1426,10 +1458,12 @@ public static partial class Game
             var shieldWeapon = ShieldWeapon(player, id);
             double chargeMore = ConditionalSupportMore(own, attack: SkillsFor(player).IsAttack(effect),
                 chilled: false, lowLife: false, fullLife: false, lifetap: false,
-                powerCharges: StandardChargeCount(player, ChargeType.Power),
-                enduranceCharges: StandardChargeCount(player, ChargeType.Endurance));
+                powerCharges: own.GetValueOrDefault(Stat.SupportPowerChargeOnCritDamagePlusPctFinalPerPowerCharge) != 0
+                    ? StandardChargeCount(player, ChargeType.Power) : 0,
+                enduranceCharges: own.GetValueOrDefault(Stat.EnduranceChargeOnMeleeStunDamagePlusPctFinalPerEnduranceCharge) != 0
+                    ? StandardChargeCount(player, ChargeType.Endurance) : 0);
             double hitMore = bloodMore * chargeMore * LyciaPanelMore(player, id, effect, supported);
-            var inputs = SupportedHitInputsFor(player, id, weapon: shieldWeapon);
+            var inputs = SupportedHitInputsFor(player, id, null, shieldWeapon, null, null, false, 0, false, null, panelOnly: true);
             SupportedHitInputs? offInputs = null;
             if (inputs is not null && hitMore != 1) inputs = inputs with { Raw = inputs.Raw.Scale(hitMore) };
             var supportedHit = inputs is null ? GameServer.Core.World.DamagePacket.Empty : SupportedHitFrom(inputs, suppress: true);
@@ -1443,7 +1477,7 @@ public static partial class Game
                 ? shieldSpeed?.Seconds ?? SupportedAttackSeconds(player, id)
                 : Math.Max(.001, (CastMs(player, effect, id) ?? 0) / 1000.0);
             var finalPlan = ManaStaffHitPlan(player,
-                SkillHitPlan.ForSkill(SkillsFor(player), effect, supported.Level, supported.Quality), own);
+                SkillBuildPlan(player, SkillsFor(player), effect, supported.Level, supported.Quality), own);
             int criticalChance = SupportedCriticalChance(player, id);
             int criticalMultiplier = SupportedCriticalMultiplier(player, id);
             var accuracy = SkillsFor(player).IsAttack(effect) ? SupportedAccuracy(player, id) : default;
@@ -1524,7 +1558,7 @@ public static partial class Game
                         stats.GetValueOrDefault(Stat.MainHandAttackSpeedPlusPct), own, effect) is { } offHand
                     && OffhandWeaponFor(player) is { } offWeapon)
                 {
-                    offInputs = SupportedHitInputsFor(player, id, weapon: offWeapon);
+                    offInputs = SupportedHitInputsFor(player, id, null, offWeapon, null, null, false, 0, false, null, panelOnly: true);
                     if (offInputs is not null && hitMore != 1)
                         offInputs = offInputs with { Raw = offInputs.Raw.Scale(hitMore) };
                     var offHit = offInputs is null ? GameServer.Core.World.DamagePacket.Empty : SupportedHitFrom(offInputs, suppress: true);
@@ -2218,9 +2252,21 @@ public static partial class Game
         if (GameEvents.RequirementExemptions.Any && GameEvents.ExemptItems(player) is { Count: > 0 } exemptions)
         {
             if ((targetSocket?.Host.Id ?? targetItemId) is uint hostId && exemptions.Contains(hostId)) return null;
-            var places = snapshot?.Places ?? GemRequirementSnapshot.PlacesIn(ItemsOf(player).EquipmentSnapshot());
-            if (places.Any(p => ReferenceEquals(p.Gem, gem) && exemptions.Contains(p.ItemId)))
-                return null;
+            // Only membership matters here. Walk the same equipment rows without building every gem placement.
+            var equipped = snapshot?.Equipment ?? ItemsOf(player).EquipmentSnapshot();
+            bool exempt = false;
+            foreach (var (_, host) in equipped.OrderBy(static e => e.Row))
+            {
+                var sockets = host.Item.Sockets;
+                bool needsCorrupted = sockets.Count > 0 && RequiresCorruptedSocketedGems(host.Item);
+                for (int i = 0; i < sockets.Count; i++)
+                {
+                    var s = sockets[i];
+                    if (s.Colour != SocketColour.Abyss && ReferenceEquals(s.Gem, gem)
+                        && (!needsCorrupted || gem.Corrupted) && exemptions.Contains(host.Id)) exempt = true;
+                }
+            }
+            if (exempt) return null;
         }
         int level = ItemsFor(player).GemLevel(gem);
         int effect = type.Variant(gem.GemVariant).Effect;

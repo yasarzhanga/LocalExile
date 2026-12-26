@@ -143,7 +143,7 @@ public static partial class Game
     /// </summary>
     sealed class SkillGraph
     {
-        readonly StatGraph graph = new();
+        readonly StatGraph graph = new() { ScanInputRules = true };
         readonly Player owner;
         readonly int merge, area, cooldown, timing;
         public readonly SupportedGem Supported;

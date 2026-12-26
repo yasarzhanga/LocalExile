@@ -19,11 +19,13 @@ public static partial class Game
     /// </summary>
     public static IReadOnlyList<PartyExperienceShare> PartyExperienceShares(Player host, (int X, int Y) at)
     {
+        bool eligible = host.PlayerLife > 0 && Dist(at, host.Walk.Position(AreaTime(host))) <= ExperienceRange;
+        var peers = host.Instance?.Presence.PlayersExcept(host.Id) ?? [];
+        if (peers.Length == 0) return eligible ? [new(host, 1)] : [];
         var members = new List<Player>();
-        if (host.PlayerLife > 0 && Dist(at, host.Walk.Position(AreaTime(host))) <= ExperienceRange)
-            members.Add(host);
+        if (eligible) members.Add(host);
         var seen = new HashSet<Player> { host };
-        foreach (var peer in host.Instance?.Presence.PlayersExcept(host.Id) ?? [])
+        foreach (var peer in peers)
         {
             if (peer is not { } other || !seen.Add(other) || other.Closed || other.LeavingArea || !other.Connection.PlayerSent
                 || peer.PlayerLife == 0 || Dist(at, peer.Walk.Position(AreaTime(peer))) > ExperienceRange) continue;
@@ -35,8 +37,12 @@ public static partial class Game
         return [.. members.Select((m, i) => new PartyExperienceShare(m, Progression.PartyMultiplier(levels, i)))];
     }
 
-    public static double PartyExperienceShareOf(IReadOnlyList<PartyExperienceShare> shares, Player player) =>
-        shares.FirstOrDefault(s => ReferenceEquals(s.Player, player))?.Multiplier ?? 1;
+    public static double PartyExperienceShareOf(IReadOnlyList<PartyExperienceShare> shares, Player player)
+    {
+        for (int i = 0; i < shares.Count; i++)
+            if (ReferenceEquals(shares[i].Player, player)) return shares[i].Multiplier;
+        return 1;
+    }
 
     public static void ShareKill(Player host, uint id, SpawnedMonster m, MonsterCatalog.Variety variety,
         (int X, int Y) at, IReadOnlyList<PartyExperienceShare> shares, double now, Player? gravebindRecipient = null) =>

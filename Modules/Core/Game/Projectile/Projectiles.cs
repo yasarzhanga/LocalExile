@@ -10,6 +10,48 @@ using GameServer.Core.World;
 
 public static partial class Game
 {
+    // Dense packs often have nearby monster ids and a handful of unrelated ids
+    // (players or objects). Keep EntityId's unsigned order and original multiplicity.
+    internal static void OrderCombatIds(List<EntityId> ids)
+    {
+        if (ids.Count < 128 || ids.Count > 8192 || !TryDense(CollectionsMarshal.AsSpan(ids)))
+            ids.Sort();
+
+        static bool TryDense(Span<EntityId> values)
+        {
+            const int Width = 8192;
+            long first = (long)values[values.Length / 2].Value - Width / 2;
+            Span<ulong> bits = stackalloc ulong[Width / 64];
+            bits.Clear();
+            Span<EntityId> outside = stackalloc EntityId[8];
+            int count = 0;
+            foreach (var id in values)
+            {
+                long offset = id.Value - first;
+                if (offset < 0 || offset >= Width)
+                {
+                    if (count == outside.Length) return false;
+                    outside[count++] = id;
+                    continue;
+                }
+                ref ulong word = ref bits[(int)offset >> 6];
+                ulong bit = 1UL << ((int)offset & 63);
+                if ((word & bit) != 0) return false;
+                word |= bit;
+            }
+            // No writes before all checks. Sparse or duplicate input uses the original sort.
+            if (count > 1) outside[..count].Sort();
+            int n = 0;
+            while (n < count && outside[n].Value < first) { values[n] = outside[n]; n++; }
+            int low = n;
+            for (int i = 0; i < bits.Length; i++)
+                for (ulong word = bits[i]; word != 0; word &= word - 1)
+                    values[n++] = new((uint)(first + i * 64 + System.Numerics.BitOperations.TrailingZeroCount(word)));
+            outside[low..count].CopyTo(values[n..]);
+            return true;
+        }
+    }
+
     static readonly string[] s_deadeyeFarShotMultiplierInputs = ["distance", "max_pct"];
 
     /// <summary>Fills this type's game data at startup (the world loader, before the Gateway listens).</summary>
@@ -1265,8 +1307,8 @@ public static partial class Game
         readonly List<EntityId> nearActorIds = [];
         ProjectileActor? playerActor;
 
-        // The living list is usually still in the same order after a hit. Check each entry
-        // again, but avoid another dictionary probe when all its inputs are unchanged.
+        // Deaths shift all later slots in a sorted sweep. Index hints by object id
+        // instead and check every input, including object identity and actor revision.
         (SpawnedMonster Monster, object Walk, ProjectileActor Actor, long Revision)[] actorSlots = [];
         long actorRevision;
 
@@ -1369,7 +1411,7 @@ public static partial class Game
                 sweepVersion = area.MonstersVersion;
                 sweepIds.Clear();
                 sweepIds.AddRange(nearActorIds);
-                nearActorIds.Sort();
+                OrderCombatIds(nearActorIds);
                 sweepMonsters.Clear();
                 foreach (var id in nearActorIds)
                     if (area.Monsters.TryGetValue(id.Value, out var monster)) sweepMonsters.Add((id.Value, monster));
@@ -1395,14 +1437,15 @@ public static partial class Game
         void CollectMonsters(List<(uint Id, SpawnedMonster Monster)> living, long from, List<ProjectileActor> result)
         {
             if (living.Count >= 48 && living.Count > actorSlots.Length)
-                actorSlots = new (SpawnedMonster, object, ProjectileActor, long)[Math.Max(living.Count, actorSlots.Length * 2)];
+                actorSlots = new (SpawnedMonster, object, ProjectileActor, long)[System.Numerics.BitOperations.RoundUpToPowerOf2((uint)living.Count)];
+            int mask = actorSlots.Length - 1;
             result.EnsureCapacity(living.Count + Player.Totems.All.Count + 1);
             for (int i = 0; i < living.Count; i++)
             {
                 var (id, monster) = living[i];
                 if (monster.Dead || monster.Life == 0 || monster.WorldHidden || monster.NonTargetable
                     || monster.ProjectileUntargetable || ArenaHazards.Untargetable(Player, monster)) continue;
-                result.Add(CachedMonsterActor(id, monster, i));
+                result.Add(CachedMonsterActor(id, monster, (int)id & mask));
             }
             // Bound cached actor records in long fights without scanning the whole area on each step.
             if (actorOf.Count > 2 * Player.Area.Monsters.Count + 64) PruneActors();
@@ -1474,7 +1517,7 @@ public static partial class Game
             nearActorIds.Clear();
             Player.Area.Grid.NearWalkers(((int)Math.Round(centre.X), (int)Math.Round(centre.Y)),
                 (int)Math.Ceiling(radius) + GameArea.WalkSlack + AreaMaxMonsterRadius(), nearActorIds);
-            nearActorIds.Sort();
+            OrderCombatIds(nearActorIds);
             result.EnsureCapacity(nearActorIds.Count + Player.Totems.All.Count + 1);
             var monsters = Player.Area.Monsters;
             for (int i = 0; i < nearActorIds.Count; i++)
@@ -2365,25 +2408,26 @@ public static partial class Game
                         || contactCache.AilmentEffectRulesRev != fxRev
                         || contactCache.AilmentEffectConfigureVer != fxConfigureVer
                         || contactCache.AilmentCombatEventsRev != combatRev
-                        || contactCache.AilmentMonstersVersion != monstersVer
                         || contactCache.AilmentGemContent != inv.GemContent
                         || contactCache.AilmentItemChanges != inv.Changes
-                        || contactCache.AilmentCorruptingFever != corruptingFeverActive)
+                        || contactCache.AilmentCorruptingFever != corruptingFeverActive
+                        || (contactCache.AilmentMonstersVersion != monstersVer
+                            && !SameAilmentGates(Player, player, contactCache.AilmentContext as HitAilmentContext)))
                     {
                         contactCache.AilmentContext = BuildHitAilmentContext(Player, player, shot.SkillStats, ailSkill,
                             contactCache.WeaponHandBlind, contactCache.WeaponWitherChance, shot.Spell, shot.SourceSkill,
-                            ailmentArea, contactCache.WeaponAllDamageChills, extraShockChance: 0, effectId: shotEffectId);
+                            ailmentArea, contactCache.WeaponAllDamageChills, extraShockChance: 0, effectId: shotEffectId, lazyPanel: true);
                         contactCache.AilmentContextArea = ailmentArea;
                         contactCache.AilmentGalvanicChance = galvanic.Chance;
                         contactCache.AilmentGalvanicDuration = galvanic.Duration;
                         contactCache.AilmentEffectRulesRev = fxRev;
                         contactCache.AilmentEffectConfigureVer = fxConfigureVer;
                         contactCache.AilmentCombatEventsRev = combatRev;
-                        contactCache.AilmentMonstersVersion = monstersVer;
                         contactCache.AilmentGemContent = inv.GemContent;
                         contactCache.AilmentItemChanges = inv.Changes;
                         contactCache.AilmentCorruptingFever = corruptingFeverActive;
                     }
+                    contactCache.AilmentMonstersVersion = monstersVer;
                     cachedAilmentCtx = (HitAilmentContext?)contactCache.AilmentContext;
                 }
                 froze = AilmentsOnHitLocked(Player, contact.Target.Id, target, mitigated, shot.Spell, critical, multiplier, player,

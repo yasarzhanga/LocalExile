@@ -2617,7 +2617,8 @@ public static partial class Game
         }
         if (auraMask != cached.AuraMask) return false;
         long recentHistoryRev = player.RecentEvents.HistoryRevision;
-        if (!player.RecentEvents.MatchesSnapshot(ck.Recent, conditionNow)) return false;
+        var windows = player.RecentEvents.MatchReadWindows(ck.Recent, cached.RecentDependencies, conditionNow);
+        if (windows is null) return false;
         if (cached.RecentDependencies is { } deps)
         {
             if ((deps.ReadsHistory || deps.ReadsSkillCrit)
@@ -2637,8 +2638,36 @@ public static partial class Game
         double wardNow = ResourceEffectsTime(player);
         bool activeOwner = CurrentGameWork && !player.Closed && !player.LeavingArea && !player.RageRetired;
         double pendingElusiveUntil = double.NaN;
+        (bool Celestial, bool Unique)? presence = null;
         bool valid = readFlags.TryValidateReads((flag, cachedVal) =>
-            EvaluateFastConditionFlag(player, cached, conditionNow, wardNow, alive, activeOwner, flag, cachedVal, ref pendingElusiveUntil));
+        {
+            // A lookup can also observe that a condition is absent. Use the same active
+            // items and area-owner rules as ItemConditionFlags, including off-frame reads.
+            if (flag is StatConditions.UniqueEnemyInPresence or StatConditions.CelestialBossInPresence)
+            {
+                var mods = presence ??= WornPresenceMods(player, EquipmentForStats(player)
+                    .Where(e => !IsInactive(player, e.Item.Id)).Select(e => e.Item.Item));
+                if (flag == StatConditions.UniqueEnemyInPresence)
+                    return !mods.Unique ? -1 : alive && UniqueInPresenceForStatSnapshot(player, conditionNow) ? 1 : 0;
+                return !mods.Celestial ? -1 : alive && CelestialBossInPresenceLocked(player, conditionNow) ? 1 : 0;
+            }
+            return EvaluateFastConditionFlag(player, cached, conditionNow, wardNow, alive, activeOwner, flag, cachedVal, ref pendingElusiveUntil);
+        });
+        if (valid && !ReferenceEquals(windows, ck.Recent))
+        {
+            // Keep the sum, but publish a new snapshot identity on the same transitions as a
+            // full resolve. Pool readers can then reprice auras before the next Stats step.
+            double? expiry = player.RecentEvents.NextExpiryUntracked(conditionNow);
+            if (!ReferenceEquals(cached, player.StatSourcesCache) || recentHistoryRev != player.RecentEvents.HistoryRevision
+                || !ReferenceEquals(RecentEvents.CaptureWindowReads(ck.Recent), RecentEvents.CaptureWindowReads(windows)))
+                return false;
+            player.StatSourcesCache = cached with
+            {
+                Key = ck with { Recent = windows, RecentExpiry = expiry },
+                RecentHistoryRevision = recentHistoryRev,
+                RecentConditionTime = conditionNow
+            };
+        }
         if (valid && !double.IsNaN(pendingElusiveUntil)) player.ElusiveUntil = pendingElusiveUntil;
         return valid;
     }

@@ -884,10 +884,25 @@ public sealed class ItemCatalog
     /// crashes the Actor skill reader at 0x141eee1ba.</summary>
     public IEnumerable<int> GemEffects(Item gem)
     {
-        if (ByHash(gem.TypeHash) is not { } t || Gem(t) is not { } g || g.Variants.Count == 0) yield break;
+        var (first, second) = ActiveEffectsForGem(gem);
+        if (first is int a) yield return a;
+        if (second is int b) yield return b;
+    }
+
+    // Existence checks in a build visit all sockets multiple times. Keep the same
+    // active-only filter as enumeration without creating an iterator for each gem.
+    public bool HasGemEffect(Item gem, Predicate<int> matches)
+    {
+        var (first, second) = ActiveEffectsForGem(gem);
+        return (first is int a && matches(a)) || (second is int b && matches(b));
+    }
+
+    public (int? First, int? Second) ActiveEffectsForGem(Item gem)
+    {
+        if (ByHash(gem.TypeHash) is not { } t || Gem(t) is not { } g || g.Variants.Count == 0) return default;
         var v = g.Variant(gem.GemVariant);
-        if (_activeGemEffects.Contains(v.Effect)) yield return v.Effect;
-        if (_activeGemEffects.Contains(v.Effect2)) yield return v.Effect2;
+        return (_activeGemEffects.Contains(v.Effect) ? v.Effect : null,
+            _activeGemEffects.Contains(v.Effect2) ? v.Effect2 : null);
     }
 
     // Hybrid gems such as Automation carry an active effect and a support effect.

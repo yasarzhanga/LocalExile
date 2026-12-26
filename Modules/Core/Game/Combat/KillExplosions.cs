@@ -22,7 +22,7 @@ public static partial class Game
             var corpses = new SortedDictionary<uint, SpawnedMonster>();
             foreach (var (id, corpse) in world.Monsters)
                 if ((corpse.Dead || corpse.Life == 0) && !corpse.CorpseConsumed
-                    && corpse.Curses.Applications.Any(c => c.RemainsOnDeath))
+                    && corpse.ExistingCurses?.Applications.Any(c => c.RemainsOnDeath) == true)
                     corpses.Add(id, corpse);
             return corpses;
         });
@@ -32,7 +32,7 @@ public static partial class Game
 
     static void RememberCursedCorpse(GameArea area, uint id, SpawnedMonster corpse)
     {
-        if (!corpse.CorpseConsumed && corpse.Curses.Applications.Any(c => c.RemainsOnDeath))
+        if (!corpse.CorpseConsumed && corpse.ExistingCurses?.Applications.Any(c => c.RemainsOnDeath) == true)
         {
             var corpses = CursedCorpsesOf(area);
             lock (corpses) corpses[id] = corpse;
