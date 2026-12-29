@@ -3779,11 +3779,14 @@ public static partial class Game
             lock (LevelUpdatesFor(player).Gate)
             {
                 if (!OwnsChannel()) return;
+                bool moving = player.Connection.LockstepClient && player.ChannelMovement.Skill == skillId;
+                double frameStart = LockstepFrameStartOr(player, now);
+                if (moving) RepathLockstepCyclone(player, frameStart);
                 dashLanding = EndChannel(player, now);
-                ClearPaidChannel(player);
-                MarkPlayerStats(player, PlayerStatStep.Sources);
                 if (!player.Connection.LockstepClient) return;
-                player.LockstepSkill.Clear();
+                player.LockstepSkill.FinishChannel(channelSequence);
+                player.LockstepChannelAimPending = false;
+                if (moving) HoldForChannelEndClip(player, frameStart);
             }
             await SendWorldRecord(player, player.Id, ChannelFinishedRecord(player, channelSequence, dashLanding),
                 $"0x01ae {gem.Name} 0x{channelSequence:x4} ended");
@@ -3923,20 +3926,7 @@ public static partial class Game
                 else if (!PayMana(player, skillId, out cost, out lifeCost, 100, useSpell: false, triggered: true,
                              channelSeconds: now - channelStarted, upfront: false))
                 {
-                    if (dash is not null || divineIre || stormbind || incinerate is not null || stormBurst) await EndPaidChannel(now);
-                    else
-                    {
-                        lock (LevelUpdatesFor(player).Gate)
-                        {
-                            if (!OwnsChannel()) return;
-                            SnipeReleasedByInput(player, now);
-                            _ = ReleaseBladeFlurry(player, now);
-                            SetChannelSkill(player, 0, now);
-                            player.ChannelGeneration++;
-                            StartPaidChannelRecovery(player, player.PaidChannel, now);
-                            ClearPaidChannel(player);
-                        }
-                    }
+                    await EndPaidChannel(now);
                 }
                 else
                 {

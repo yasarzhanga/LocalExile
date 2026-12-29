@@ -256,6 +256,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Warcry admission restriction (#297). Docs: [11](../docs/protocol/11-skills.md) Â§10b.
 - A lockstep player is held for a warcry's cast time over warcry speed, as long as the cry takes.
 - A lockstep player's held channel starts again once a stun, freeze or position correction that ended it is over.
+- An unpaid channel tick ends that use, stops Cyclone's walk and leaves a newer lockstep input queued.
 - Own-aura restriction (#304). Docs: [11](../docs/protocol/11-skills.md) Â§10c.
 - Spell skills deal no damage (#293). Docs: [20](../docs/protocol/20-damage.md) Â§2g.
 - Spells are released at the cast animation's contact keyframe. Docs: [11](../docs/protocol/11-skills.md) Â§9.

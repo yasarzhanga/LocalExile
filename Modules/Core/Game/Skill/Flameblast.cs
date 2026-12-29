@@ -114,7 +114,7 @@ public static partial class Game
             {
                 ReleaseFlameblastLocked(player, now, lycia);
                 AbortStartedChannel(player, channel.Generation);
-                if (player.Connection.LockstepClient) player.LockstepSkill.Clear();
+                if (player.Connection.LockstepClient) player.LockstepSkill.FinishChannel(channel.Sequence);
             }
             else
             {

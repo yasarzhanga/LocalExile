@@ -138,6 +138,7 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
 - **Cyclone's area:** check the `/set_aoe` radius live.
 - **Lockstep combat audit:** live-verify Cyclone cursor tiers, Multistrike Flicker chains and Vaal
   Cyclone pulls in the real client. Check held Flicker as a pack dies and another target enters range.
+  Check both Cyclones at mana exhaustion in both modes, including an immediate move or a queued skill.
   Check Static Strike beam refresh/chain order with a second observer.
   Profile post-kill frames that still exceed the 33 ms Lockstep budget in PerfBench.
 - **Cyclone of Tumult in predictive:** the client gets the stage count (stat and buff) but does not slow down per stage.

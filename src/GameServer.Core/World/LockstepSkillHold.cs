@@ -109,6 +109,15 @@ public sealed class LockstepSkillHold
     /// <summary>The use just started is a channel, under this sequence.</summary>
     public void Channelling(ushort sequence) => Channel = sequence;
 
+    /// <summary>The server is sending this finish itself. A replacement press can already own the hold.</summary>
+    public void FinishChannel(ushort sequence)
+    {
+        if (_finishedChannel == sequence) _finishedChannel = null;
+        if (Channel != sequence) return;
+        Channel = null;
+        _pending = _held = _resume = false;
+    }
+
     /// <summary>A replaced channel, or the running channel whose button was released: finish it before a new start.</summary>
     public ushort? ChannelReleased()
     {

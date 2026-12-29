@@ -2029,6 +2029,8 @@ In lockstep, Cyclone's walk follows the client's own tick (traced per frame 2026
 
 An accepted channel owns `ChannelGeneration` as well as its action token.
 The initial timer starts only after payment succeeds; 0x199 invalidates the generation under the combat lock.
+When a later cost fails, the server sends one `0x1ae` for the original sequence even if the button is still down.
+If a new lockstep press already queued the old release, this consumes that release and keeps the new press.
 Queued sweeps check it again after mana publication and inside each hit commit, so releasing and restarting the same
 skill cannot revive old damage.
 The sweep centre is sampled from the current walk after queued sends, rather than its earlier timer position.
