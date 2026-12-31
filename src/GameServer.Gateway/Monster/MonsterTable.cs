@@ -36,6 +36,7 @@ public sealed class MonsterTable(GameArea area) : SortedDictionary<uint, Spawned
         return arr;
     }
 
+    public long MaxBodyGap { get; private set; }
     public new int Count => fast.Count;
     public new bool ContainsKey(uint id) => fast.ContainsKey(id);
     public new bool TryGetValue(uint id, [MaybeNullWhen(false)] out SpawnedMonster value) => fast.TryGetValue(id, out value);
@@ -230,6 +231,9 @@ public sealed class MonsterTable(GameArea area) : SortedDictionary<uint, Spawned
     // area's grid at once, not only from the next movement phase.
     void Join(uint id, SpawnedMonster monster)
     {
+        // A custom monster's stop range in the grid can be smaller than its collision body.
+        // Removals may leave a loose bound, but can never narrow a later search.
+        MaxBodyGap = Math.Max(MaxBodyGap, Math.Max(0, LivingCollision.Size(monster)) - (long)monster.StopRange);
         if (monster.Binding is not { } current || !ReferenceEquals(current.Area, area) || current.Id != id)
             monster.Bind(new(area, id));
         if (!monster.Dead) area.Grid.Set(new(id), monster.Walk.Position(area.Time), monster.StopRange);

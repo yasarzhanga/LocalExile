@@ -11,6 +11,15 @@ public interface IProjectileSweepWorld : IOrderedProjectileWorld
         List<ProjectileActor> actors);
 }
 
+/// <summary>For widely separated flights, collect the ordered union once. The same body and motion
+/// margins as a single sweep apply to every region. False requests the full roster, without appending.</summary>
+public interface ISeparatedProjectileWorld : IProjectileSweepWorld
+{
+    double MaxSweepRadius { get; }
+    bool CollectRegions(long from, long until, ReadOnlySpan<(ProjectileVector Centre, double Radius)> regions,
+        double sizeFactor, List<ProjectileActor> actors);
+}
+
 public sealed partial class ProjectileRuntime
 {
     /// <summary>Skip acquiring a search for an empty interval. A due command or pending ledger cleanup
@@ -23,39 +32,93 @@ public sealed partial class ProjectileRuntime
         return true;
     }
 
+    // After an unhelpful partition, use the full roster for other wide sweeps to this horizon.
+    // Only the search strategy survives a contact. Resolve live actors again every time.
+    long? fullRosterUntil;
+
     // Bound the union of flight segments, including both endpoints. A square contact can reach a
     // corner sqrt(2) times as far as its half-width. Continuations (Split, Chain, ForceWall) query
     // sweepWorld.CollectActorsNear around their contact point when a sweep is active, and Repeat != Once checks
     // world.Actor for forgotten contacts that left the sweep region.
     bool CollectSweep(IProjectileSweepWorld host, long from, long until, List<ProjectileActor> actors)
     {
-        double left = double.PositiveInfinity, top = left, right = double.NegativeInfinity, bottom = right;
-        double factor = 1;
         double seconds = (until - from) / (double)QuantaPerSecond;
+        SweepBounds all = default;
+        for (int i = 0; i < moving.Count; i++)
+            if (!all.Include(moving[i], from, seconds)) return false;
+        if (!all.Any) return true;
+        var (centre, radius) = all.Circle;
+        if (!double.IsFinite(radius) || !double.IsFinite(centre.X) || !double.IsFinite(centre.Y)) return false;
+        double factor = all.Square ? Math.Sqrt(2) : 1;
+        if (host is ISeparatedProjectileWorld map && radius > map.MaxSweepRadius && moving.Count > 1)
+        {
+            if (fullRosterUntil == until) return false;
+            if (CollectRegions(map, from, until, seconds, centre, factor, actors)) return true;
+            fullRosterUntil = until;
+            return false;
+        }
+        return host.CollectSweepActors(from, until, centre, radius, factor, actors);
+    }
+
+    // A distant flight can turn a burst of local hits into one full-area scan per contact.
+    // Partition by start, but enclose the complete segment even when it crosses the dividing line.
+    bool CollectRegions(ISeparatedProjectileWorld map, long from, long until, double seconds,
+        ProjectileVector centre, double factor, List<ProjectileActor> actors)
+    {
+        Span<SweepBounds> boxes = stackalloc SweepBounds[4];
+        boxes.Clear();
         for (int i = 0; i < moving.Count; i++)
         {
             var p = moving[i];
+            int part = (p.Position.X < centre.X ? 1 : 0) | (p.Position.Y < centre.Y ? 2 : 0);
+            if (!boxes[part].Include(p, from, seconds)) return false;
+        }
+        Span<(ProjectileVector, double)> regions = stackalloc (ProjectileVector, double)[4];
+        int count = 0;
+        foreach (ref readonly var box in boxes)
+        {
+            if (!box.Any) continue;
+            var circle = box.Circle;
+            if (circle.Radius > map.MaxSweepRadius) return false;
+            regions[count++] = circle;
+        }
+        return count > 1 && map.CollectRegions(from, until, regions[..count], factor, actors);
+    }
+
+    struct SweepBounds
+    {
+        double left, top, right, bottom;
+        public bool Any, Square;
+
+        public bool Include(ProjectileEntity p, long from, double seconds)
+        {
             if (p.WaitUntil > from || !p.Profile.DirectDamage || p.Profile is { Lobbed: true, LobbedEnemyContacts: false })
-                continue;
+                return true;
             double reach = p.Profile.Radius;
             if (p.Profile.ContactCells is int cells)
             {
                 if (cells < 0) return false;
-                factor = Math.Sqrt(2);
-                reach = (cells + .5) * factor;
+                Square = true;
+                reach = (cells + .5) * Math.Sqrt(2);
             }
             var start = p.Position;
             var end = start + p.Direction * Math.Min(p.Remaining, TravelDistance(p, seconds));
+            if (!Any)
+            {
+                left = top = double.PositiveInfinity;
+                right = bottom = double.NegativeInfinity;
+                Any = true;
+            }
             left = Math.Min(left, Math.Min(start.X, end.X) - reach);
             right = Math.Max(right, Math.Max(start.X, end.X) + reach);
             top = Math.Min(top, Math.Min(start.Y, end.Y) - reach);
             bottom = Math.Max(bottom, Math.Max(start.Y, end.Y) + reach);
+            return true;
         }
-        if (left == double.PositiveInfinity) return true;
-        var centre = new ProjectileVector((left + right) * .5, (top + bottom) * .5);
-        double radius = new ProjectileVector(right - left, bottom - top).Length * .5 + ContactSearch.Slack;
-        return double.IsFinite(radius) && double.IsFinite(centre.X) && double.IsFinite(centre.Y)
-            && host.CollectSweepActors(from, until, centre, radius, factor, actors);
+
+        public readonly (ProjectileVector Centre, double Radius) Circle =>
+            (new((left + right) * .5, (top + bottom) * .5),
+                new ProjectileVector(right - left, bottom - top).Length * .5 + ContactSearch.Slack);
     }
 
     /// <summary>

@@ -349,6 +349,7 @@ The issue #75 native matrices were run on the source LocalExile revisions, not r
     native check of the continuation boundary; the action-speed/Tailwind contract (#246).
   - Compare circular area edges and square cell contact against live hits on moving totems and large bosses.
     Repeat at 47 and 48 monsters to check that the spatial index includes the same bodies.
+    Compare hit order across distant volleys as a target crosses both paths and as the pack grows dense.
   - Check BanditBow, GhostPirateGreenWand and SnakeSpit in predictive and lockstep play with a second observer.
     Verify a single visible flight per shot, a miss after a sidestep and unchanged native Sand Spitter visuals.
     Identify the art for unresolved weapon actions before moving them off the client-drawn path.

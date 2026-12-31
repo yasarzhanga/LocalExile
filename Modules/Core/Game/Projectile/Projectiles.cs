@@ -146,7 +146,7 @@ public static partial class Game
             : multiplier;
 
     /// <summary>One gameplay pump and one presentation consumer per connection, regardless of projectile count.</summary>
-    public sealed partial class ProjectileSession : IProjectileSweepWorld, IProjectileRuntime
+    public sealed partial class ProjectileSession : ISeparatedProjectileWorld, IProjectileRuntime
     {
         public readonly Player Player;
         readonly int epoch;
@@ -1381,24 +1381,53 @@ public static partial class Game
         readonly List<EntityId> sweepIds = [];
         int sweepVersion = -1, allVersion = -1;
 
+        const double SweepLimit = 256;
+        double ISeparatedProjectileWorld.MaxSweepRadius => SweepLimit;
+
         bool IProjectileSweepWorld.CollectSweepActors(long from, long until, ProjectileVector centre,
-            double radius, double sizeFactor, List<ProjectileActor> result)
+            double radius, double sizeFactor, List<ProjectileActor> result) =>
+            CollectSweepRegions(from, until, [(centre, radius)], sizeFactor, result);
+
+        bool ISeparatedProjectileWorld.CollectRegions(long from, long until,
+            ReadOnlySpan<(ProjectileVector Centre, double Radius)> regions,
+            double sizeFactor, List<ProjectileActor> result) =>
+            CollectSweepRegions(from, until, regions, sizeFactor, result);
+
+        bool CollectSweepRegions(long from, long until, ReadOnlySpan<(ProjectileVector Centre, double Radius)> regions,
+            double sizeFactor, List<ProjectileActor> result)
         {
             var area = Player.Area;
             // The area grid covers the current frame only, never use it to replay older walks.
             long now = ProjectileRuntime.Time(area.Time);
-            if (!area.Driven || area.Monsters.Count < 48
-                || !double.IsFinite(centre.X) || !double.IsFinite(centre.Y)
-                || Math.Abs(centre.X) > 1_000_000 || Math.Abs(centre.Y) > 1_000_000
-                || !double.IsFinite(radius) || radius > 256 || radius < 0
+            if (!area.Driven || area.Monsters.Count < 48 || regions.IsEmpty
                 || !double.IsFinite(sizeFactor) || sizeFactor < 0
                 || from < now - ProjectileRuntime.TickQuanta || until > now + 1
                 || from / (double)ProjectileRuntime.QuantaPerSecond < area.Grid.HistoryStart) return false;
-            // Near adds the body's StopRange. Allow for rounding the centre and the corners of
-            // square contacts, and keep the grid's walker margin for movement since the last pass.
-            int reach = GameArea.WalkSlack + 1 + (int)Math.Ceiling(radius + (sizeFactor - 1) * area.Grid.MaxBody);
+            // A wide sweep used to read the ordered roster. Keep that path if at least half the
+            // roster needs checking. Sorting the union then costs more than the shortlist saves.
+            bool separated = regions.Length > 1;
+            int limit = (area.Monsters.Count + 1) / 2;
+            if (separated && area.Grid.TrackedPathCount >= limit) return false;
             nearActorIds.Clear();
-            area.Grid.NearWalkers(((int)Math.Round(centre.X), (int)Math.Round(centre.Y)), reach, nearActorIds);
+            for (int i = 0; i < regions.Length; i++)
+            {
+                var (centre, radius) = regions[i];
+                if (!double.IsFinite(centre.X) || !double.IsFinite(centre.Y)
+                    || Math.Abs(centre.X) > 1_000_000 || Math.Abs(centre.Y) > 1_000_000
+                    || !double.IsFinite(radius) || radius > SweepLimit || radius < 0) return false;
+                // Allow for rounding, square corners and motion since the last grid pass.
+                double margin = radius + (sizeFactor - 1) * area.Grid.MaxBody;
+                if (separated) margin += area.Monsters.MaxBodyGap * sizeFactor;
+                if (margin > int.MaxValue - GameArea.WalkSlack - 1) return false;
+                int reach = GameArea.WalkSlack + 1 + (int)Math.Ceiling(margin);
+                var point = ((int)Math.Round(centre.X), (int)Math.Round(centre.Y));
+                // The first query includes every unsettled path, even outside the circle.
+                // Later regions only need their stationary occupants.
+                if (i == 0) area.Grid.NearWalkers(point, reach, nearActorIds);
+                else area.Grid.Near(point, reach, nearActorIds);
+                // Overlap can overestimate the cost. A full scan stays exact in that case.
+                if (separated && nearActorIds.Count >= limit) return false;
+            }
             if (sweepVersion != area.MonstersVersion
                 || !CollectionsMarshal.AsSpan(nearActorIds).SequenceEqual(CollectionsMarshal.AsSpan(sweepIds)))
             {
@@ -1407,8 +1436,13 @@ public static partial class Game
                 sweepIds.AddRange(nearActorIds);
                 nearActorIds.Sort();
                 sweepMonsters.Clear();
-                foreach (var id in nearActorIds)
-                    if (area.Monsters.TryGetValue(id.Value, out var monster)) sweepMonsters.Add((id.Value, monster));
+                // Overlapping regions and moving bodies may repeat. Resolve each identity once, in id order.
+                for (int i = 0; i < nearActorIds.Count; i++)
+                {
+                    uint id = nearActorIds[i].Value;
+                    if (i > 0 && nearActorIds[i - 1].Value == id) continue;
+                    if (area.Monsters.TryGetValue(id, out var monster)) sweepMonsters.Add((id, monster));
+                }
             }
             CollectMonsters(sweepMonsters, from, result);
             return true;

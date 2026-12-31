@@ -30,6 +30,8 @@ public sealed class AreaGrid
     }
 
     public int Count => entries.Count;
+    /// <summary>Paths still tracked by NearWalkers, including any waiting for placement.</summary>
+    public int TrackedPathCount => paths.Count;
     public long Revision { get; private set; }
     /// <summary>The largest body set so far: queries reach this much past their radius.</summary>
     public int MaxBody { get; private set; }

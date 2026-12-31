@@ -344,6 +344,8 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Server checks cover repeat bonuses, projectile contacts, timed recovery, conditional minion buffs and socket-specific
   Abyss jewel effects. Parallel volley launch order still needs a rendered client comparison.
 
+- Wide projectile sweeps check nearby groups in actor ID order and fall back to the full list in dense packs.
+
 - Server tests cover skill-specific reservation and costs, projectile ailments, recovery, and equipment changes on
   existing summons. Converted Reap and Exsanguinate debuffs now use fire modifiers and target fire resistance.
 
